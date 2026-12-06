@@ -1,0 +1,142 @@
+---
+title: "AI exposure and earnings by college major"
+subtitle: "#TidyTuesday  ·  October 20, 2026 dataset"
+author: "Rithik Myla"
+format:
+  typst:
+    papersize: us-letter
+    fontsize: 10pt
+    margin:
+      x: 0.78in
+      y: 0.68in
+execute:
+  message: false
+---
+
+```{r}
+#| label: analysis
+#| include: false
+library(readr)
+library(dplyr)
+library(ggplot2)
+
+url <- paste0("https://raw.githubusercontent.com/rfordatascience/",
+              "tidytuesday/main/data/2026/2026-10-20/ai_salary_majors.csv")
+file <- "data/ai_salary_majors.csv"
+majors <- read_csv(if (file.exists(file)) file else url,
+                   col_types = cols(cip4 = col_character())) |>
+  select(cip4, broad_field_short, ai_exposure, median_starting_salary)
+stopifnot(nrow(majors) == 285, !anyNA(majors),
+          anyDuplicated(majors$cip4) == 0)
+
+rank_corr <- function(x) {
+  cor(x$ai_exposure, x$median_starting_salary, method = "spearman")
+}
+
+check_field <- function(x) {
+  # Drop a different major each time and recompute both ranks.
+  dropped <- sapply(seq_len(nrow(x)), function(i) rank_corr(x[-i, ]))
+  tibble(n = nrow(x), rho = rank_corr(x),
+         low = min(dropped), high = max(dropped))
+}
+
+fields <- majors |>
+  group_by(broad_field_short) |>
+  filter(n() >= 10) |>
+  group_modify(~ check_field(.x)) |>
+  ungroup() |>
+  arrange(desc(rho))
+
+overall <- check_field(majors) |>
+  mutate(broad_field_short = "All majors")
+results <- bind_rows(overall, fields) |>
+  mutate(row = rev(row_number()),
+         group = case_when(broad_field_short == "Business" ~ "Business",
+                           broad_field_short == "Education" ~ "Education",
+                           TRUE ~ "Other"),
+         value = if_else(abs(rho) < 0.005, "0.00", sprintf("%+.2f", rho)))
+```
+
+```{r}
+#| label: graphic
+#| include: false
+ink <- "#172E43"
+palette <- c(Business = "#006D9C", Education = "#B84B11", Other = ink)
+top <- nrow(results)
+plot <- ggplot(results, aes(y = row, color = group)) +
+  annotate("rect", xmin = -2.55, xmax = 1.42, ymin = top - 0.5,
+           ymax = top + 0.5, fill = "#E6EEF3") +
+  geom_segment(aes(x = -1, xend = 1, yend = row), color = "#DCE3E7") +
+  annotate("segment", x = 0, xend = 0, y = 0.5, yend = top + 0.5,
+           color = "#788D9C", linetype = "dashed") +
+  geom_segment(aes(x = low, xend = high, yend = row),
+               linewidth = 2.2, alpha = 0.48) +
+  geom_point(aes(x = rho), size = 3) +
+  geom_text(aes(x = -2.50, label = broad_field_short), hjust = 0, size = 4) +
+  geom_text(aes(x = -1.18, label = n), size = 3.8) +
+  geom_text(aes(x = 1.22, label = value), fontface = "bold", size = 4) +
+  annotate("text", x = c(-2.50, -1.18, 0, 1.22), y = top + 1,
+           label = c("FIELD", "MAJORS", "RANK CORRELATION", "VALUE"),
+           hjust = c(0, 0.5, 0.5, 0.5), fontface = "bold",
+           size = 3.2, color = ink) +
+  scale_color_manual(values = palette, guide = "none") +
+  scale_x_continuous(limits = c(-2.55, 1.42), expand = c(0, 0),
+                     breaks = seq(-1, 1, 0.5)) +
+  labs(
+    title = paste("Higher AI exposure goes with higher pay",
+                  "in business majors, lower pay in education", sep = "\n"),
+    subtitle = paste("Each dot compares majors by AI exposure and earnings",
+                     "one year after graduation.\nThe bar shows the range",
+                     "when one major at a time is left out."),
+    caption = paste("Fields with 10+ majors shown. The top row includes all fields.",
+                    "Bars show sensitivity. Exposure measures overlap with AI capabilities.",
+                    "College Scorecard · AIOE · NCES/BLS · Tony Galvan",
+                    "#TidyTuesday   /   20 Oct 2026   /   Rithik Myla", sep = "\n")
+  ) +
+  theme_void(base_size = 12) +
+  theme(text = element_text(color = ink),
+        plot.title = element_text(size = 20, face = "bold"),
+        plot.subtitle = element_text(size = 12, margin = margin(t = 8, b = 12)),
+        axis.text.x = element_text(size = 10),
+        plot.caption = element_text(size = 10, hjust = 0, margin = margin(t = 14)),
+        plot.margin = margin(16, 20, 16, 20))
+ggsave("AI_and_earnings.png", plot, width = 8.5, height = 8, dpi = 300,
+       bg = "white")
+```
+
+```{r}
+#| echo: false
+#| out-width: 6.6in
+#| fig-align: center
+knitr::include_graphics("AI_and_earnings.png")
+```
+
+Across all 285 majors, the rank correlation was **−0.02**. I wanted to know whether that held up within business. Among the 19 business majors, those with higher exposure tended to rank higher in earnings (**+0.46**). In education, the pattern went the other way (**−0.70**). Neither pattern reversed when I dropped any one major.
+
+{{< pagebreak >}}
+
+## How I compared majors
+
+Every major is assigned one vote. The pay is the median of the schools’ median earnings for that major one year after obtaining a bachelor’s degree. The exposure is the average rating of occupations related to the major, based on how much the abilities those occupations require overlap with what AI can do. Students have the freedom to change careers. Comparisons do not show the effect of AI on any pay.
+
+Spearman’s correlation coefficient compares the ranks. It is close to +1 when there is a strong agreement between the two rank orders. The value is close to -1 when the order is reversed. I used all the majors in computing the overall coefficient and showed individual fields only if they had at least 10 majors.
+
+```{r}
+#| ref-label: analysis
+#| eval: false
+#| echo: true
+```
+
+[Dataset, definitions and preparation code](https://github.com/rfordatascience/tidytuesday/blob/main/data/2026/2026-10-20/readme.md) · Tony Galvan, Golden Dome Data Science, for TidyTuesday.
+
+{{< pagebreak >}}
+
+## How much does one major matter?
+
+The correlation coefficient in business ranged between +0.37 and +0.57 when I omitted one major at a time. The correlation coefficient in engineering fluctuated between −0.09 and +0.06. Such variations demonstrate the correlation’s sensitivity to the omission of a single major. This is not a confidence interval.
+
+```{r}
+#| ref-label: graphic
+#| eval: false
+#| echo: true
+```
